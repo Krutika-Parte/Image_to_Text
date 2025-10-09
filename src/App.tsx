@@ -1,9 +1,12 @@
 import { useState } from 'react';
-import { FileText, Sparkles } from 'lucide-react';
+import { FileText, Sparkles, Settings, History, Upload as UploadIcon, Layers } from 'lucide-react';
 import { UploadZone } from './components/UploadZone';
 import { ProcessingIndicator } from './components/ProcessingIndicator';
 import { ResultViewer } from './components/ResultViewer';
-import { performOCR, processPDF, normalizeText, OCRPageResult } from './lib/ocr';
+import { performOCR, processPDF, normalizeText, OCRPageResult, OCRConfig, ProcessingProgress } from './lib/ocr';
+import { ConfigPanel } from './components/ConfigPanel';
+import { HistorySidebar, saveToHistory, DocumentHistory } from './components/HistorySidebar';
+import { BatchUpload } from './components/BatchUpload';
 
 type AppState = 'idle' | 'processing' | 'completed';
 
@@ -14,50 +17,104 @@ function App() {
   const [totalPages, setTotalPages] = useState(0);
   const [results, setResults] = useState<OCRPageResult[]>([]);
   const [originalFile, setOriginalFile] = useState<File | null>(null);
+  const [showConfig, setShowConfig] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [showBatchUpload, setShowBatchUpload] = useState(false);
+  const [ocrConfig, setOcrConfig] = useState<OCRConfig>({
+    languages: ['eng'],
+    psm: 3,
+    oem: 1,
+    preprocessImage: true,
+    deskew: true,
+    removeNoise: true,
+    enhanceContrast: true,
+  });
+  const [processingMessage, setProcessingMessage] = useState('Initializing...');
+  const [error, setError] = useState<string | null>(null);
 
   const handleFileSelect = async (file: File) => {
     setOriginalFile(file);
     setState('processing');
     setProgress(0);
     setResults([]);
+    setError(null);
+
+    const startTime = Date.now();
 
     try {
       if (file.type === 'application/pdf') {
-        const pdfResults = await processPDF(file);
-        setTotalPages(pdfResults.length);
+        const pdfResults = await processPDF(
+          file,
+          ocrConfig,
+          (currentPg, totalPgs, pageProgress: ProcessingProgress) => {
+            setCurrentPage(currentPg);
+            setTotalPages(totalPgs);
+            setProcessingMessage(`Page ${currentPg}/${totalPgs}: ${pageProgress.message}`);
+            const baseProgress = ((currentPg - 1) / totalPgs) * 100;
+            const pageProgressPercent = pageProgress.progress / totalPgs;
+            setProgress(baseProgress + pageProgressPercent);
+          }
+        );
 
-        const normalizedResults = pdfResults.map((result, idx) => {
-          setCurrentPage(idx + 1);
-          setProgress(((idx + 1) / pdfResults.length) * 100);
-
-          return {
-            ...result,
-            text: normalizeText(result.text),
-          };
-        });
+        const normalizedResults = pdfResults.map((result) => ({
+          ...result,
+          text: normalizeText(result.text),
+        }));
 
         setResults(normalizedResults);
+
+        const avgConfidence =
+          normalizedResults.reduce((sum, r) => sum + r.confidence, 0) / normalizedResults.length;
+
+        const history: DocumentHistory = {
+          id: `${Date.now()}-${file.name}`,
+          filename: file.name,
+          timestamp: Date.now(),
+          pageCount: normalizedResults.length,
+          avgConfidence,
+          previewText: normalizedResults[0]?.text.slice(0, 150) || '',
+          fileSize: file.size,
+        };
+
+        saveToHistory(history);
       } else {
         setTotalPages(1);
         setCurrentPage(1);
-        setProgress(50);
 
-        const result = await performOCR(file);
-        setProgress(100);
+        const result = await performOCR(file, ocrConfig, (pageProgress: ProcessingProgress) => {
+          setProcessingMessage(pageProgress.message);
+          setProgress(pageProgress.progress);
+        });
 
-        setResults([
-          {
-            ...result,
-            pageNumber: 1,
-            text: normalizeText(result.text),
-          },
-        ]);
+        const normalizedResult = {
+          ...result,
+          pageNumber: 1,
+          text: normalizeText(result.text),
+        };
+
+        setResults([normalizedResult]);
+
+        const history: DocumentHistory = {
+          id: `${Date.now()}-${file.name}`,
+          filename: file.name,
+          timestamp: Date.now(),
+          pageCount: 1,
+          avgConfidence: result.confidence,
+          previewText: normalizedResult.text.slice(0, 150),
+          fileSize: file.size,
+        };
+
+        saveToHistory(history);
       }
 
+      const processingTime = ((Date.now() - startTime) / 1000).toFixed(1);
+      setProcessingMessage(`Completed in ${processingTime}s`);
       setState('completed');
     } catch (error) {
       console.error('OCR processing failed:', error);
-      alert('Failed to process the file. Please try again.');
+      const errorMessage = error instanceof Error ? error.message : 'Failed to process the file';
+      setError(errorMessage);
+      setProcessingMessage('Processing failed');
       setState('idle');
     }
   };
@@ -95,17 +152,49 @@ function App() {
                 </div>
               </div>
 
-              {state === 'completed' && (
+              <div className="flex items-center gap-3">
                 <button
-                  onClick={handleReset}
-                  className="px-6 py-2.5 bg-slate-800 border border-slate-600 rounded-xl
-                           text-slate-300 text-sm font-medium tracking-wide
-                           hover:bg-slate-700 hover:border-cyan-500
+                  onClick={() => setShowConfig(true)}
+                  className="p-2.5 bg-slate-800 border border-slate-600 rounded-xl
+                           text-slate-300 hover:bg-slate-700 hover:border-cyan-500
                            transition-all duration-300"
+                  title="OCR Settings"
                 >
-                  New Upload
+                  <Settings className="w-5 h-5" />
                 </button>
-              )}
+                <button
+                  onClick={() => setShowHistory(true)}
+                  className="p-2.5 bg-slate-800 border border-slate-600 rounded-xl
+                           text-slate-300 hover:bg-slate-700 hover:border-cyan-500
+                           transition-all duration-300"
+                  title="Processing History"
+                >
+                  <History className="w-5 h-5" />
+                </button>
+                {state === 'idle' && (
+                  <button
+                    onClick={() => setShowBatchUpload(true)}
+                    className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-violet-600 to-cyan-600 rounded-xl
+                             text-white text-sm font-medium hover:shadow-lg transition-all"
+                    title="Batch Processing"
+                  >
+                    <Layers className="w-5 h-5" />
+                    Batch Upload
+                  </button>
+                )}
+                {state === 'completed' && (
+                  <button
+                    onClick={handleReset}
+                    className="flex items-center gap-2 px-6 py-2.5 bg-slate-800 border border-slate-600 rounded-xl
+                             text-slate-300 text-sm font-medium tracking-wide
+                             hover:bg-slate-700 hover:border-cyan-500
+                             transition-all duration-300"
+                  >
+                    <UploadIcon className="w-4 h-4" />
+                    New Upload
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </header>
@@ -168,12 +257,31 @@ function App() {
           )}
 
           {state === 'processing' && (
-            <div className="flex items-center justify-center min-h-[60vh]">
+            <div className="flex flex-col items-center justify-center min-h-[60vh] gap-6">
               <ProcessingIndicator
                 progress={progress}
                 currentPage={currentPage}
                 totalPages={totalPages}
               />
+              <div className="text-center">
+                <p className="text-sm text-slate-400">{processingMessage}</p>
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div className="max-w-2xl mx-auto">
+              <div className="bg-red-500/10 border border-red-500/20 rounded-2xl p-6 text-center">
+                <p className="text-red-400 font-medium mb-2">Processing Error</p>
+                <p className="text-slate-300 text-sm">{error}</p>
+                <button
+                  onClick={handleReset}
+                  className="mt-4 px-6 py-2 bg-slate-800 border border-slate-600 rounded-xl
+                           text-slate-300 text-sm hover:bg-slate-700 transition-all"
+                >
+                  Try Again
+                </button>
+              </div>
             </div>
           )}
 
@@ -181,6 +289,33 @@ function App() {
             <ResultViewer pages={results} originalFile={originalFile} />
           )}
         </main>
+
+        <ConfigPanel
+          config={ocrConfig}
+          onChange={setOcrConfig}
+          isOpen={showConfig}
+          onClose={() => setShowConfig(false)}
+        />
+
+        <HistorySidebar
+          isOpen={showHistory}
+          onClose={() => setShowHistory(false)}
+          onSelect={(id) => {
+            console.log('Selected document:', id);
+            setShowHistory(false);
+          }}
+        />
+
+        <BatchUpload
+          isOpen={showBatchUpload}
+          onClose={() => setShowBatchUpload(false)}
+          config={ocrConfig}
+          onComplete={(results) => {
+            console.log('Batch processing completed:', results);
+            setShowBatchUpload(false);
+            alert(`Successfully processed ${results.size} documents!`);
+          }}
+        />
 
         <footer className="border-t border-slate-800/50 backdrop-blur-xl bg-slate-900/30 mt-20">
           <div className="max-w-7xl mx-auto px-6 py-8">

@@ -1,7 +1,8 @@
-import { Download, Copy, FileText, FileJson, CheckCircle, AlertCircle } from 'lucide-react';
+import { Download, Copy, FileText, FileJson, CheckCircle, AlertCircle, Edit3, FileSpreadsheet, Code, Globe } from 'lucide-react';
 import { useState, useRef, useEffect } from 'react';
 import { OCRPageResult } from '../lib/ocr';
-import { exportAsText, exportAsMarkdown, exportAsJSON, downloadFile } from '../lib/export';
+import { exportAsText, exportAsMarkdown, exportAsJSON, exportAsCSV, exportAsHTML, exportAsXML, downloadFile } from '../lib/export';
+import { TextEditor } from './TextEditor';
 
 interface ResultViewerProps {
   pages: OCRPageResult[];
@@ -12,6 +13,8 @@ export function ResultViewer({ pages, originalFile }: ResultViewerProps) {
   const [selectedPage, setSelectedPage] = useState(0);
   const [imageUrl, setImageUrl] = useState<string>('');
   const [showCopied, setShowCopied] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+  const [editedPages, setEditedPages] = useState<Map<number, string>>(new Map());
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const currentPage = pages[selectedPage];
@@ -51,27 +54,58 @@ export function ResultViewer({ pages, originalFile }: ResultViewerProps) {
     setTimeout(() => setShowCopied(false), 2000);
   };
 
-  const handleExport = (format: 'txt' | 'md' | 'json') => {
+  const handleSaveEdit = (text: string) => {
+    const newEditedPages = new Map(editedPages);
+    newEditedPages.set(selectedPage, text);
+    setEditedPages(newEditedPages);
+    setIsEditing(false);
+  };
+
+  const getCurrentPageText = () => {
+    return editedPages.get(selectedPage) || currentPage.text;
+  };
+
+  const handleExport = (format: 'txt' | 'md' | 'json' | 'csv' | 'html' | 'xml') => {
     const basename = originalFile.name.replace(/\.[^/.]+$/, '');
     let content: string;
     let filename: string;
     let mimeType: string;
 
+    const exportPages = pages.map((page, idx) => ({
+      ...page,
+      text: editedPages.get(idx) || page.text,
+    }));
+
     switch (format) {
       case 'txt':
-        content = exportAsText(pages);
+        content = exportAsText(exportPages);
         filename = `${basename}_ocr.txt`;
         mimeType = 'text/plain';
         break;
       case 'md':
-        content = exportAsMarkdown(pages);
+        content = exportAsMarkdown(exportPages);
         filename = `${basename}_ocr.md`;
         mimeType = 'text/markdown';
         break;
       case 'json':
-        content = exportAsJSON(pages);
+        content = exportAsJSON(exportPages);
         filename = `${basename}_ocr.json`;
         mimeType = 'application/json';
+        break;
+      case 'csv':
+        content = exportAsCSV(exportPages);
+        filename = `${basename}_ocr.csv`;
+        mimeType = 'text/csv';
+        break;
+      case 'html':
+        content = exportAsHTML(exportPages);
+        filename = `${basename}_ocr.html`;
+        mimeType = 'text/html';
+        break;
+      case 'xml':
+        content = exportAsXML(exportPages);
+        filename = `${basename}_ocr.xml`;
+        mimeType = 'application/xml';
         break;
     }
 
@@ -131,7 +165,9 @@ export function ResultViewer({ pages, originalFile }: ResultViewerProps) {
             <div className="relative p-4">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-3">
-                  <h3 className="text-lg font-medium text-white tracking-wide">Recognized Text</h3>
+                  <h3 className="text-lg font-medium text-white tracking-wide">
+                    {isEditing ? 'Edit Text' : 'Recognized Text'}
+                  </h3>
                   {avgConfidence > 85 ? (
                     <div className="flex items-center gap-1 text-xs text-cyan-400">
                       <CheckCircle className="w-4 h-4" />
@@ -145,32 +181,58 @@ export function ResultViewer({ pages, originalFile }: ResultViewerProps) {
                   )}
                 </div>
 
-                <button
-                  onClick={handleCopy}
-                  className="flex items-center gap-2 px-3 py-2 bg-slate-800 border border-slate-600 rounded-lg
-                           text-slate-300 text-sm hover:bg-slate-700 hover:border-cyan-500 transition-all"
-                >
-                  {showCopied ? (
-                    <>
-                      <CheckCircle className="w-4 h-4 text-green-400" />
-                      Copied!
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-4 h-4" />
-                      Copy
-                    </>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setIsEditing(!isEditing)}
+                    className={`flex items-center gap-2 px-3 py-2 border rounded-lg text-sm transition-all ${
+                      isEditing
+                        ? 'bg-cyan-600 border-cyan-500 text-white'
+                        : 'bg-slate-800 border-slate-600 text-slate-300 hover:bg-slate-700 hover:border-cyan-500'
+                    }`}
+                  >
+                    <Edit3 className="w-4 h-4" />
+                    {isEditing ? 'View' : 'Edit'}
+                  </button>
+                  {!isEditing && (
+                    <button
+                      onClick={handleCopy}
+                      className="flex items-center gap-2 px-3 py-2 bg-slate-800 border border-slate-600 rounded-lg
+                               text-slate-300 text-sm hover:bg-slate-700 hover:border-cyan-500 transition-all"
+                    >
+                      {showCopied ? (
+                        <>
+                          <CheckCircle className="w-4 h-4 text-green-400" />
+                          Copied!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-4 h-4" />
+                          Copy
+                        </>
+                      )}
+                    </button>
                   )}
-                </button>
+                </div>
               </div>
 
-              <div className="bg-slate-800/50 rounded-xl p-6 min-h-[500px] max-h-[600px] overflow-y-auto">
-                <pre className="text-slate-200 text-sm leading-relaxed whitespace-pre-wrap font-mono">
-                  {currentPage.text}
-                </pre>
+              <div className="bg-slate-800/50 rounded-xl min-h-[500px] max-h-[600px] overflow-hidden">
+                {isEditing ? (
+                  <div className="h-[500px] p-4">
+                    <TextEditor
+                      initialText={getCurrentPageText()}
+                      onSave={handleSaveEdit}
+                    />
+                  </div>
+                ) : (
+                  <div className="p-6 overflow-y-auto h-full">
+                    <pre className="text-slate-200 text-sm leading-relaxed whitespace-pre-wrap font-mono">
+                      {getCurrentPageText()}
+                    </pre>
+                  </div>
+                )}
               </div>
 
-              <div className="mt-4 flex flex-wrap gap-2">
+              <div className="mt-4 grid grid-cols-2 md:grid-cols-3 gap-2">
                 <button
                   onClick={() => handleExport('txt')}
                   className="flex items-center gap-2 px-4 py-2 bg-slate-800 border border-slate-600 rounded-lg
@@ -195,7 +257,34 @@ export function ResultViewer({ pages, originalFile }: ResultViewerProps) {
                            text-slate-300 text-sm hover:bg-slate-700 hover:border-cyan-500 transition-all"
                 >
                   <FileJson className="w-4 h-4" />
-                  Export JSON
+                  JSON
+                </button>
+
+                <button
+                  onClick={() => handleExport('csv')}
+                  className="flex items-center gap-2 px-4 py-2 bg-slate-800 border border-slate-600 rounded-lg
+                           text-slate-300 text-sm hover:bg-slate-700 hover:border-cyan-500 transition-all"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  CSV
+                </button>
+
+                <button
+                  onClick={() => handleExport('html')}
+                  className="flex items-center gap-2 px-4 py-2 bg-slate-800 border border-slate-600 rounded-lg
+                           text-slate-300 text-sm hover:bg-slate-700 hover:border-cyan-500 transition-all"
+                >
+                  <Globe className="w-4 h-4" />
+                  HTML
+                </button>
+
+                <button
+                  onClick={() => handleExport('xml')}
+                  className="flex items-center gap-2 px-4 py-2 bg-slate-800 border border-slate-600 rounded-lg
+                           text-slate-300 text-sm hover:bg-slate-700 hover:border-cyan-500 transition-all"
+                >
+                  <Code className="w-4 h-4" />
+                  XML
                 </button>
               </div>
             </div>
